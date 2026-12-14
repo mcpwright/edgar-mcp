@@ -8,6 +8,7 @@ the same metric under different concepts, so each metric tries a candidate list.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any
 
 from .models import CompanyFacts, FinancialFact
@@ -39,8 +40,20 @@ _KEY_CONCEPTS: list[tuple[str, list[str]]] = [
 ]
 
 
+def _duration_days(e: dict[str, Any]) -> int | None:
+    try:
+        return (date.fromisoformat(e["end"]) - date.fromisoformat(e["start"])).days
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _latest_annual(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Pick the most recent full-year (10-K / FY) entry, else the most recent."""
+    """Pick the most recent full-year (10-K / FY) entry, else the most recent.
+
+    Quarterly durations tagged ``fp == "FY"`` (e.g. a Q4 fact in the 10-K) are
+    ignored when a full-year-length (>= 300 day) duration exists for the same
+    period end; instants (balance-sheet items, no ``start``) are kept.
+    """
     annual = [
         e
         for e in entries
@@ -49,7 +62,24 @@ def _latest_annual(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     pool = annual or entries
     if not pool:
         return None
-    return max(pool, key=lambda e: e.get("end", ""))
+    latest_end = max(e.get("end", "") for e in pool)
+    latest = [e for e in pool if e.get("end", "") == latest_end]
+    full = [e for e in latest if (_duration_days(e) or 365) >= 300]
+    # Prefer the longest duration, then the most recently filed.
+    return max(full or latest, key=lambda e: (_duration_days(e) or 0, e.get("filed", "")))
+
+
+def _drop_stale(facts: list[FinancialFact]) -> list[FinancialFact]:
+    """Drop facts whose period ended over a year before the newest fact's.
+
+    A filer that stopped using a concept leaves its last value in companyfacts
+    forever; showing it next to current values is misleading.
+    """
+    ends = [f.period_end for f in facts if f.period_end]
+    if not ends:
+        return facts
+    cutoff = (date.fromisoformat(max(ends)) - timedelta(days=400)).isoformat()
+    return [f for f in facts if not f.period_end or f.period_end >= cutoff]
 
 
 def extract_company_facts(data: dict[str, Any], *, cik: str) -> CompanyFacts:
@@ -84,5 +114,5 @@ def extract_company_facts(data: dict[str, Any], *, cik: str) -> CompanyFacts:
     return CompanyFacts(
         cik=cik,
         entity_name=data.get("entityName", ""),
-        facts=facts,
+        facts=_drop_stale(facts),
     )
