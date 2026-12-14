@@ -84,3 +84,27 @@ async def test_get_company_facts_missing_xbrl_raises(ctx) -> None:
     )
     with pytest.raises(ValueError):
         await server.get_company_facts("9999999", ctx)
+
+
+def test_latest_annual_prefers_full_year_over_q4_tie():
+    from edgar_mcp.xbrl import _latest_annual
+
+    entries = [
+        {"start": "2024-10-01", "end": "2024-12-31", "val": 1, "form": "10-K", "fp": "FY", "filed": "2025-02-01"},
+        {"start": "2024-01-01", "end": "2024-12-31", "val": 4, "form": "10-K", "fp": "FY", "filed": "2025-02-01"},
+    ]
+    assert _latest_annual(entries)["val"] == 4
+
+
+def test_stale_concept_dropped():
+    from edgar_mcp.xbrl import extract_company_facts
+
+    def fact(v, start, end):
+        return {"units": {"USD": [{"start": start, "end": end, "val": v, "form": "10-K", "fp": "FY", "fy": int(end[:4]), "filed": end}]}}
+
+    data = {"facts": {"us-gaap": {
+        "NetIncomeLoss": fact(10, "2025-01-01", "2025-12-31"),
+        "OperatingIncomeLoss": fact(5, "2014-01-01", "2014-12-31"),
+    }}}
+    labels = [f.label for f in extract_company_facts(data, cik="1").facts]
+    assert labels == ["Net income"]
